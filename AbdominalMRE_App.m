@@ -223,9 +223,10 @@ classdef AbdominalMRE_App < matlab.apps.AppBase
 %
 %   5. LEFT-CLICK on the magnitude image to mark the IVC center (red *).
 %
-%   6. DRAW the liver capsule contour by holding the left mouse button and
-%      tracing the capsule boundary; double-click (or close the loop) to
-%      finish.  A yellow freehand line is drawn.
+%   6. DRAW the visible liver capsule as an OPEN curve by holding the left
+%      mouse button and tracing only the capsule segment that should seed
+%      profiles; release the mouse button to finish.  The first and last
+%      points remain unconnected.  A yellow freehand line is drawn.
 %      After the capsule is accepted the window transitions in-place: the
 %      three images shrink to the compact top row and a scatter plot and
 %      mean stiffness profile appear in the lower half.
@@ -1583,7 +1584,7 @@ classdef AbdominalMRE_App < matlab.apps.AppBase
             app.BtnStiffGrad.FontSize = 11; app.BtnStiffGrad.FontWeight = 'bold';
             app.BtnStiffGrad.BackgroundColor = [0.10 0.45 0.35];
             app.BtnStiffGrad.FontColor = [1 1 1];
-            app.BtnStiffGrad.Tooltip = 'Measure liver stiffness gradient: draw capsule contour and mark IVC';
+            app.BtnStiffGrad.Tooltip = 'Measure liver stiffness gradient: trace an open capsule curve and mark IVC';
             app.BtnStiffGrad.ButtonPushedFcn = @(~,~)app.onStiffGradBtn();
 
             app.LblMREInfo = uilabel(rg);
@@ -4697,14 +4698,27 @@ function I = getMREMagnitudeForROI(app, sl)
                 hasPrev = isfield(prev,'endPoint') && ~isempty(prev.endPoint) && ...
                           isfield(prev,'boundaryPoints') && size(prev.boundaryPoints,1) >= 3;
                 if hasPrev
-                    sel = uiconfirm(app.UIFigure, ...
-                        sprintf('Slice %d already has stiffness gradient data (%.4f kPa/mm).\n\nWhat would you like to do?', ...
-                            sl, prev.slope), ...
-                        'Stiffness Gradient', ...
-                        'Options', {'Use stored contour (recompute slope)', 'Redraw contour', 'Cancel'}, ...
-                        'DefaultOption', 1, 'CancelOption', 3);
+                    storedIsOpen = isfield(prev,'curveGeometry') && ...
+                                   strcmpi(char(prev.curveGeometry),'open');
+                    if storedIsOpen
+                        options = {'Use stored open curve (recompute slope)', ...
+                                   'Redraw open curve', 'Cancel'};
+                        defaultOption = 1;
+                        msg = sprintf(['Slice %d already has stiffness gradient data ' ...
+                            '(%.4f kPa/mm).\n\nWhat would you like to do?'], sl, prev.slope);
+                    else
+                        options = {'Redraw open curve', 'Use legacy contour', 'Cancel'};
+                        defaultOption = 1;
+                        msg = sprintf(['Slice %d has a stiffness-gradient contour saved by an ' ...
+                            'earlier version. It may contain an artificial closing segment.\n\n' ...
+                            'Redrawing the capsule as an open curve is recommended.'], sl);
+                    end
+                    sel = uiconfirm(app.UIFigure, msg, 'Stiffness Gradient', ...
+                        'Options', options, 'DefaultOption', defaultOption, ...
+                        'CancelOption', 3, 'Icon', 'warning');
                     if strcmp(sel, 'Cancel'), return; end
-                    if strcmp(sel, 'Use stored contour (recompute slope)')
+                    if strcmp(sel, 'Use stored open curve (recompute slope)') || ...
+                       strcmp(sel, 'Use legacy contour')
                         endPoint       = prev.endPoint;
                         boundaryPoints = prev.boundaryPoints;
                         useStored      = true;
@@ -4758,8 +4772,8 @@ function I = getMREMagnitudeForROI(app, sl)
                         'String', {'Step 1: click IVC on the magnitude image', ...
                                    '(left panel, crosshair cursor)', ...
                                    '', ...
-                                   'Step 2: draw the liver capsule contour', ...
-                                   '(double-click or close loop to finish)', ...
+                                   'Step 2: trace an OPEN liver capsule curve', ...
+                                   '(hold and drag; release to finish)', ...
                                    '[Esc = cancel]'}, ...
                         'FontSize',10,'HorizontalAlignment','center', ...
                         'VerticalAlignment','middle', ...
@@ -4833,11 +4847,14 @@ function I = getMREMagnitudeForROI(app, sl)
                     plot(axM, endPoint(1), endPoint(2), 'r*','MarkerSize',12,'LineWidth',2);
                     hold(axM,'off');
                     hInstr.String = {'IVC marked.', '', ...
-                        'Now draw the liver capsule contour', ...
-                        '(double-click or close loop to finish)'};
+                        'Trace the liver capsule as an OPEN curve', ...
+                        '(hold and drag; release to finish — endpoints stay separate)'};
 
-                    % Draw freehand capsule
-                    hRoi = drawfreehand(axM, 'Color','yellow','LineWidth',1.5);
+                    % Draw an OPEN freehand capsule curve. Closed=false is
+                    % essential: joining the endpoints creates artificial
+                    % capsule seeds and therefore unintended line profiles.
+                    hRoi = drawfreehand(axM, 'Color','yellow','LineWidth',1.5, ...
+                        'Closed',false);
                     try, wait(hRoi); catch; end
                     if ~isvalid(hRoi) || isempty(hRoi.Position)
                         try, close(fig); catch; end
@@ -4869,21 +4886,14 @@ function I = getMREMagnitudeForROI(app, sl)
                 end
                 needContour = true;
 
-                % Resample contour to uniform arc-length spacing so that the
-                % number of 1-D profiles is determined by the contour perimeter
-                % and a fixed spatial resolution, not by mouse speed during drawing.
-                % Target: one ray per 1 mm of capsule perimeter.
+                % Resample the OPEN capsule curve at uniform arc-length spacing
+                % so the profile count is determined by traced capsule length,
+                % not mouse speed. Never connect the two curve endpoints.
+                % Target: approximately one ray per 1 mm of traced capsule.
                 if size(boundaryPoints,1) >= 3 && pixSp > 0
-                    bp = [boundaryPoints; boundaryPoints(1,:)];
-                    segs = sqrt(sum(diff(bp).^2, 2));
-                    arcLen = [0; cumsum(segs)];
-                    totalLen = arcLen(end);
                     spacingPx = max(0.5, 1.0 / pixSp);   % 1 mm in pixels
-                    nResamp   = max(20, round(totalLen / spacingPx));
-                    tq = linspace(0, totalLen, nResamp + 1);
-                    tq = tq(1:end-1);
-                    boundaryPoints = [interp1(arcLen, bp(:,1), tq(:), 'linear'), ...
-                                      interp1(arcLen, bp(:,2), tq(:), 'linear')];
+                    boundaryPoints = resampleOpenCurveBySpacing( ...
+                        boundaryPoints, spacingPx);
                 end
 
                 % Step 2: compute 1-D profiles capsule -> IVC,
@@ -5196,7 +5206,8 @@ function I = getMREMagnitudeForROI(app, sl)
             % Store per-slice result (segLen/nRelProfiles/confThr reflect the actual fit)
             entry = struct('slope', slope, 'nProfiles', nProfiles, 'avgLenMm', avgLenMm, ...
                            'segLen', segLen, 'nRelProfiles', nRelProfiles, 'confThrUsed', confThr, ...
-                           'endPoint', endPoint, 'boundaryPoints', boundaryPoints, 'pixSp', pixSp);
+                           'endPoint', endPoint, 'boundaryPoints', boundaryPoints, 'pixSp', pixSp, ...
+                           'curveGeometry', 'open', 'profileSpacingMm', 1.0);
             app.AppData.StiffGradData.(slKey) = entry;
 
             try, app.saveStiffGradFile(sl, entry); catch; end
@@ -9632,6 +9643,51 @@ function pts = roiResamplePolyline(pos, nVerts)
     pts = [xi(:), yi(:)];
 end
 
+function pts = resampleOpenCurveBySpacing(pos, spacingPx)
+% RESAMPLEOPENCURVEBYSPACING  Uniformly sample an open polyline by arc length.
+%
+% The first and last input points remain the first and last output points.
+% They are deliberately never connected. This makes the number and origins
+% of stiffness-gradient profiles depend on traced capsule length rather than
+% on the rate at which drawfreehand emitted mouse positions.
+    pos = double(pos);
+    if size(pos,2) ~= 2
+        pts = zeros(0,2);
+        return;
+    end
+    pos = pos(all(isfinite(pos),2), :);
+    if size(pos,1) < 2
+        pts = pos;
+        return;
+    end
+
+    % Remove consecutive duplicates before interpolation so cumulative arc
+    % length is strictly increasing.
+    keep = [true; sqrt(sum(diff(pos,1,1).^2,2)) > eps];
+    pos = pos(keep,:);
+    if size(pos,1) < 2
+        pts = pos;
+        return;
+    end
+
+    segLen   = sqrt(sum(diff(pos,1,1).^2,2));
+    cumLen   = [0; cumsum(segLen)];
+    totalLen = cumLen(end);
+    if ~isfinite(totalLen) || totalLen <= eps
+        pts = pos(1,:);
+        return;
+    end
+    if nargin < 2 || ~isfinite(spacingPx) || spacingPx <= 0
+        spacingPx = 1;
+    end
+
+    % One interval per requested spacing, plus both open endpoints.
+    nIntervals = max(2, round(totalLen / spacingPx));
+    tq = linspace(0, totalLen, nIntervals + 1)';
+    pts = [interp1(cumLen, pos(:,1), tq, 'linear'), ...
+           interp1(cumLen, pos(:,2), tq, 'linear')];
+end
+
 
 % =========================================================================
 %  ORGAN-SPECIFIC DIXON SEED-AND-GROW  (module-level helpers)
@@ -10643,5 +10699,3 @@ function newStorage = loadOfflineReconStorageModulus(quantDir, mreRef)
         newStorage = [];
     end
 end
-
-

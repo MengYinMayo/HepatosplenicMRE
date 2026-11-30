@@ -19,7 +19,10 @@ fprintf('Repo root: %s\n\n', scriptDir);
 restoredefaultpath;
 rehash toolboxcache;
 
-% Add ONLY canonical project folders.
+% Add ONLY canonical project folders. Helper implementations belong under
+% functions/; do not place duplicate helper .m files in the repository root.
+% The segmentation folder intentionally remains on the path for current
+% seed-assisted tools and future deep-learning segmentation extensions.
 pathsToAdd = { ...
     scriptDir, ...
     fullfile(scriptDir,'functions'), ...

@@ -29,6 +29,35 @@ Spatial heterogeneity descriptors
 | Deep Learning Toolbox | Required (Phase 4 — AI-assisted segmentation) |
 ---
 
+## Current Segmentation Status
+
+All production ROIs are currently drawn or refined manually by the user. The
+app retains seed-assisted segmentation controls and internal placeholder state
+for future deep-learning segmentation, but no deep-learning model is currently
+loaded or used for research measurements.
+
+---
+
+## Project Layout
+
+The repository root contains the application and launch scripts:
+
+- `AbdominalMRE_App.m` — main programmatic App Designer class
+- `setup_platform.m` — resets and configures the MATLAB path
+- `RunTest.m` — convenience launcher
+
+Canonical helper functions live only under `functions/`:
+
+- `functions/io/` — DICOM parsing, series selection, and MRE construction
+- `functions/registration/` — localizer loading and landmark propagation
+- `functions/segmentation/` — Dixon volume construction and future
+  segmentation extensions
+
+Run `setup_platform.m` before launching the app when the MATLAB path may contain
+older copies of these functions.
+
+---
+
 ## Deployment
 
 The platform is designed for **identical deployment** at:
